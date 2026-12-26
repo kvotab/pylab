@@ -243,6 +243,7 @@ engines = []           # the last one has the new storages, another that is left
 turn = asyncio.Lock()
 pages = {}
 storages = set()       # the UUIDs of those that last, to be taken away at the end
+proxies = {}           # the proxy of a storage that has one: 'host:port'
 held = {}              # requests that wait for a test's answer
 options = None
 
@@ -309,6 +310,7 @@ class Page:
     def __init__(self, name, engine, number, context):
         self.name, self.engine, self.number, self.context = name, engine, number, context
         self.url, self.scripts, self.nodes, self.tell = 'about:blank', {}, [], deaf
+        self.names = itertools.count(1)
         self.asks = False    # (a test chooses the files when the page opens a box for some)
 
     async def ask(self, what, *words):
@@ -407,11 +409,18 @@ class Page:
         if method == 'Page.reload':
             await self.ask('RELOAD')
             return {}
+        if method == 'Network.clearBrowserCache':
+            await self.ask('STALE')
+            return {}
         if method == 'Page.addScriptToEvaluateOnNewDocument':
-            name = str(len(self.scripts) + 1)
+            name = str(next(self.names))
             self.scripts[name] = p['source']
             await self.before()
             return {'identifier': name}
+        if method == 'Page.removeScriptToEvaluateOnNewDocument':
+            self.scripts.pop(p['identifier'], None)
+            await self.before()
+            return {}
         if method == 'Page.captureScreenshot':
             clip = p.get('clip')
             with tempfile.TemporaryDirectory() as folder:
@@ -476,14 +485,17 @@ count = itertools.count()
 
 async def do(page, method, p, tell):
     if method == 'Target.createBrowserContext':
-        return {'browserContextId': str(uuid.uuid4())}
+        who = str(uuid.uuid4())
+        if p.get('proxyServer'):
+            proxies[who] = p['proxyServer'].removeprefix('http://')
+        return {'browserContextId': who}
     if method == 'Target.createTarget':
         context = p.get('browserContextId') or ONE
         async with turn:
             engine = await home(context)
             if not options.private:
                 storages.add(context)
-            number = await engine.ask('NEW', context, *(['private'] if options.private else []))
+            number = await engine.ask('NEW', context, *([f'through={proxies[context]}'] if context in proxies else []), *(['private'] if options.private else []))
             name = f'page-{next(count)}'
             pages[name] = Page(name, engine, number, context)
         await pages[name].before()
